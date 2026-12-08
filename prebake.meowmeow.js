@@ -43,8 +43,8 @@ define('DX', (env = 8, fm = 2, harm = 2) => s('sine')
   .fm(fm).fmenv(env).fmh(harm).fmdecay(.2))
 
 // tb303 style filter envelope control between 0 & 1 values for useful range
-register('acidenv', (x, pat) => pat.lpf(100)
-  .lpenv(x).lps(.2).lpd(.12).lpq(2)
+register('acidenv', (x, pat) => pat.ms20(0.17)
+  .lpenv(x).lps(.34).lpd(.15).lpq(.3)
 )
 
 setGainCurve(x => Math.pow(x, 2))
@@ -53,9 +53,12 @@ setGainCurve(x => Math.pow(x, 2))
 // MeowMeow's S$ and _$ solo and mute whole lines; these work per orbit, inside a line.
 let soloedOrbits = []
 let mutedOrbits = []
-function soloOrbit(...orbits) { soloedOrbits = orbits }
-function solo(...orbits) { soloedOrbits = orbits }
-function mute(...orbits) { mutedOrbits = orbits }
+// a plain value from a mondo argument (always a pattern) or from JavaScript
+const plain = (x) => (isPattern(x) ? x.firstCycle(true)[0]?.value : x)
+// `$ solo 2 3`, `$ (solo)` to clear; js`solo(2, 3)` still works
+define('solo', (...orbits) => { soloedOrbits = orbits.map(plain); return silence })
+define('soloOrbit', (...orbits) => { soloedOrbits = orbits.map(plain); return silence })
+define('mute', (...orbits) => { mutedOrbits = orbits.map(plain); return silence })
 register('o', (orbit, pat) => {
   pat = pat.orbit(orbit)
   if (mutedOrbits.includes(orbit)) {
@@ -68,7 +71,7 @@ register('o', (orbit, pat) => {
 })
 
 // ---- cues -------------------------------------------------------------------------------------
-// setCue(1) in a js`...` block, then `# cue 1` plays a line only on cue 1.
+// `$ setCue 1` (or setCue(1) in a js`...` block), then `# cue 1` plays a line only on cue 1.
 // (col sets a colour, which MeowMeow doesn't draw; it's kept so cue reads the same.)
 method('col', function (col) {
   const colors = ['#50d1f8', '#E91E63', '#8EDF5F', '#995CD0', '#EC7744', '#5549B7', '#F9E03D']
@@ -78,7 +81,7 @@ method('col', function (col) {
 let CUE = reify(0)
 const sameCue = (a, b) => String(a) === String(b)
 const getCue = () => CUE
-function setCue(cue) { CUE = reify(cue) }
+define('setCue', (cue) => { CUE = reify(cue); return silence })
 // pick one of several values by the current cue: cue(a, b, c)
 function cue(...inp) { return pick(inp, CUE) }
 
@@ -237,23 +240,123 @@ register('fill', function (pat) {
 
 register('trancegate', (density, seed, length, x) => {
   density = reify(density).add(.5)
-  return x.struct(rand.mul(density).round().seg(16).rib(seed, length)).fill().clip(.7)
+  return x.struct(rand.mul(density).round().seg(16).rib(seed, length).fill()).clip(.7)
 })
 
-// Better trancegate
-register('tgate', (amt, cycle, length, pat) => {
-  const cycleSubstitute = new Map([
-    [0, 45], [1, 116], [2, 99], [3, 100], [4, 107], [5, 53], [6, 57], [7, 58], [8, 67], [9, 81],
-    [10, 89], [11, 115], [12, 8], [13, 118], [14, 120], [15, 144], [16, 149], [17, 161], [18, 197],
-    [19, 206], [20, 209], [21, 230], [22, 269], [23, 274], [24, 293], [24, 295], [25, 308], [31, 37],
-    [32, 40], [33, 59], [34, 63], [35, 65], [36, 68], [37, 70], [37, 225],
-  ])
-  cycle = reify(cycle).withValue((v) => cycleSubstitute.get(v) ?? v)
-  amt = reify(amt)
-  // "x!16"
-  return pat.struct(pure(1).fast(16).degradeBy(amt.mul(-1).add(1))
-    .rib(cycle, length)).fill().clip(.7)
-})
+// rhythmgen (rgen for short): a 16-step random rhythm whose steps each last until the next one
+// plays, as a signal: `# struct (rgen .6 2 .5) # clip .7`.
+// amt: how many of the 16 steps play (0-1); seed: which random rhythm (a few are swapped for nicer
+// ones); length: how many cycles before it repeats.
+const RGEN_SEEDS = new Map([
+  [0, 45], [1, 116], [2, 99], [3, 100], [4, 107], [5, 53], [6, 57], [7, 58], [8, 67], [9, 81],
+  [10, 89], [11, 115], [12, 8], [13, 118], [14, 120], [15, 144], [16, 149], [17, 161], [18, 197],
+  [19, 206], [20, 209], [21, 230], [22, 269], [23, 274], [24, 293], [24, 295], [25, 308], [31, 37],
+  [32, 40], [33, 59], [34, 63], [35, 65], [36, 68], [37, 70], [37, 225],
+])
+// The rhythm repeats every `length` cycles, so it is worked out for one loop: the steps that play,
+// each held until the next (the last until the first comes round again), as one fixed pattern.
+const rhythmFor = (amt, seed, length) => {
+  const loop = Fraction(Number(length))
+  const steps = pure(1).fast(16).degradeBy(1 - Number(amt)).rib(RGEN_SEEDS.get(Number(seed)) ?? Number(seed), Number(length))
+  const onsets = steps.queryArc(0, loop).filter((h) => h.hasOnset()).map((h) => h.whole.begin).sort((a, b) => a.compare(b))
+  return onsets.length === 0 ? silence
+    : timeCat(...onsets.map((t, i) => [(onsets[i + 1] ?? onsets[0].add(loop)).sub(t), pure(1)])).slow(loop).late(onsets[0])
+}
+// Plain numbers: the rhythm is made once, here. Patterns of them (<.6 .9>, a slider) are read in
+// real time, so the rhythm changes with the cycle, and is made again for each value as it's queried.
+const plainValue = (x) => (isPattern(x) ? x.__pure : x)
+const rhythmgen = (amt, seed, length) => {
+  if ([amt, seed, length].every((x) => plainValue(x) !== undefined))
+    return rhythmFor(plainValue(amt), plainValue(seed), plainValue(length))
+  return reify(amt).fmap((a) => reify(seed).fmap((s) => reify(length).fmap((l) => rhythmFor(a, s, l)).innerJoin()).innerJoin()).innerJoin()
+}
+define('rhythmgen', rhythmgen)
+define('rgen', rhythmgen)
+
+// Better trancegate: gates the pattern with rhythmgen and holds each note .7 of its step,
+// `# tgate .6 2 .5`. (register reads each argument in real time and passes plain values.)
+register('tgate', (amt, seed, length, pat) => pat.struct(rhythmFor(amt, seed, length)).clip(.7))
+
+// patterngen (pgen for short): one of your own rhythms from PGEN_PATTERNS, as 16th notes, with a
+// density control: `# struct (pgen tresillo .5)`, `# struct (pgen 2 <.3 .7> 1)`.
+// name: a name from the list or its number (0 is the first); density: 0 is empty, 1 is every 16th;
+// seed: a different order for steps coming in and going out.
+// Each entry is one pattern or a list from sparse to dense. The list is spread evenly over the
+// density range, with empty at 0 and full at 1: one pattern sits at .5, three at .25 .5 .75.
+// Between two neighbours density crossfades: steps only in the denser one come in (strong beats
+// first), steps only in the sparser one go out (weak beats first).
+// Write patterns as x (hit) and . (rest), 16 per cycle; spaces and | are ignored. Patterns in one
+// list can differ in length (a 1-cycle one repeats to fill a 4-cycle one).
+const PGEN_PATTERNS = {
+  four: [
+    'x.......x....... x.......x....... x.......x....... x.......x.......',
+    'x...x...x...x... x...x...x...x... x...x...x...x... x...x...x...x.x.',
+    'x...x.x.x...x.x. x...x.x.x...x.x. x...x.x.x...x.x. x.x.x.x.x.xxx.x.',
+  ],
+  offbeat:  '..x...x...x...x. ..x...x...x...x. ..x...x...x...x. ..x...x...x.x.x.',
+  tresillo: [
+    'x..x..x......... x..x..x......... x..x..x......... x..x..x.....x...',
+    'x..x..x.x..x..x. x..x..x.x..x..x. x..x..x.x..x..x. x..x..x.x..x.xx.',
+  ],
+  rolling:  '.xxx.xxx.xxx.xxx .xxx.xxx.xxx.xxx .xxx.xxx.xxx.xxx .xxx.xxx.xx.xxxx',
+  breaks:   'x.........x..... x.x.......x..x.. x.........x..... x.x.......x.x.xx',
+  gallop:   'x.xxx.xxx.xxx.xx x.xxx.xxx.xxx.xx x.xxx.xxx.xxx.xx x.xxx.xx.x.x.xxx',
+  trance:   'x.xx.xx.x.xx.x.x x.xx.xx.x.xx.x.x x.xx.xx.x.xx.x.x x.xx.xx.xxxx.xxx',
+}
+const pgenHash = (n) => {
+  n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); n = Math.imul(n ^ (n >>> 16), 0x45d9f3b)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+}
+const pgenCache = new Map()
+// One pattern whose steps hold a rule: given a density, does this step play?
+const pgenRules = (name, seed) => {
+  const key = `${name}|${seed}`
+  if (pgenCache.has(key)) return pgenCache.get(key)
+  let entry = PGEN_PATTERNS[name] ?? Object.values(PGEN_PATTERNS)[Number(name)]
+  if (entry === undefined) throw new Error(`pgen: no pattern called ${name}`)
+  const parsed = [entry].flat().map((src) => [...src.replace(/[\s|]/g, '')].map((c) => c !== '.' && c !== '~'))
+  const length = Math.max(...parsed.map((p) => p.length))
+  // empty, your patterns, full; each tiled to the longest
+  const levels = [[], ...parsed, []].map((p, i, all) =>
+    Array.from({ length }, (_, k) => (i === 0 ? false : i === all.length - 1 ? true : p[k % p.length])))
+  const strength = (i) => {
+    const p = i % 16
+    const metre = p === 0 ? 4 : p % 8 === 0 ? 3 : p % 4 === 0 ? 2 : p % 2 === 0 ? 1 : 0
+    return metre + 2.5 * pgenHash(Number(seed) * 7919 + i)
+  }
+  // segs[i][step]: how the step behaves between level i and i+1, as [kind, point along the segment]
+  const segs = levels.slice(1).map((next, s) => {
+    const prev = levels[s], seg = new Array(length)
+    for (let c = 0; c < length; c += 16) {
+      const cycle = Array.from({ length: Math.min(16, length - c) }, (_, k) => c + k)
+      const adds = cycle.filter((i) => next[i] && !prev[i]).sort((a, b) => strength(b) - strength(a))
+      const drops = cycle.filter((i) => prev[i] && !next[i]).sort((a, b) => strength(a) - strength(b))
+      cycle.forEach((i) => { seg[i] = [prev[i] ? 'on' : 'off'] })
+      adds.forEach((i, j) => { seg[i] = ['add', j / adds.length] })
+      drops.forEach((i, j) => { seg[i] = ['drop', j / drops.length] })
+    }
+    return seg
+  })
+  const rule = (step) => (d) => {
+    const pos = Math.min(Math.max(Number(d), 0), 1) * segs.length
+    const s = Math.min(Math.floor(pos), segs.length - 1)
+    const x = pos - s // 0 at level s, 1 at level s + 1
+    const [kind, t] = segs[s][step]
+    return kind === 'on' || (kind === 'add' && x > t) || (kind === 'drop' && x <= t)
+  }
+  const pat = fastcat(...Array.from({ length }, (_, i) => pure(rule(i)))).slow(length / 16)
+  pgenCache.set(key, pat)
+  return pat
+}
+const pgenValue = (x) => (isPattern(x) ? x.__pure : x)
+const pgen = (name, density = 0.5, seed = 0) => {
+  const n = pgenValue(name), s = pgenValue(seed)
+  if (n === undefined || s === undefined)
+    return reify(name).fmap((n) => reify(seed).fmap((s) => pgen(n, density, s)).innerJoin()).innerJoin()
+  return pgenRules(n, s).appLeft(reify(density)).filterValues((on) => on).fmap(() => 1)
+}
+define('patterngen', pgen)
+define('pgen', pgen)
 
 // increasing the delay increases the feedback as well
 register('dly', (amt, x) => {
@@ -561,7 +664,8 @@ register(
 // ---- scales -----------------------------------------------------------------------------------------
 
 let SCALE = 'e:minor'
-function setScale(sc) { SCALE = sc }
+// `$ setScale a:minor` (above the lines that use it), or setScale('a:minor') in a js`...` block
+define('setScale', (sc) => { SCALE = sc; return silence })
 
 // apply the current scale: `# sc`, or `# sc dorian` to keep the root and change the mode
 method('sc', function (mode) {
