@@ -244,9 +244,9 @@ register('trancegate', (density, seed, length, x) => {
 })
 
 // rhythmgen (rgen for short): a 16-step random rhythm whose steps each last until the next one
-// plays, as a signal: `# struct (rgen .6 2 .5) # clip .7`.
-// amt: how many of the 16 steps play (0-1); seed: which random rhythm (a few are swapped for nicer
-// ones); length: how many cycles before it repeats.
+// plays, as a signal: `# struct (rgen 2) # clip .7`, `# struct (rgen 2 .6 .5)`.
+// seed: which random rhythm (a few are swapped for nicer ones); density (optional, .5): how many of
+// the 16 steps play (0-1); length (optional, 1): how many cycles before it repeats.
 const RGEN_SEEDS = new Map([
   [0, 45], [1, 116], [2, 99], [3, 100], [4, 107], [5, 53], [6, 57], [7, 58], [8, 67], [9, 81],
   [10, 89], [11, 115], [12, 8], [13, 118], [14, 120], [15, 144], [16, 149], [17, 161], [18, 197],
@@ -265,10 +265,10 @@ const rhythmFor = (amt, seed, length) => {
 // Plain numbers: the rhythm is made once, here. Patterns of them (<.6 .9>, a slider) are read in
 // real time, so the rhythm changes with the cycle, and is made again for each value as it's queried.
 const plainValue = (x) => (isPattern(x) ? x.__pure : x)
-const rhythmgen = (amt, seed, length) => {
-  if ([amt, seed, length].every((x) => plainValue(x) !== undefined))
-    return rhythmFor(plainValue(amt), plainValue(seed), plainValue(length))
-  return reify(amt).fmap((a) => reify(seed).fmap((s) => reify(length).fmap((l) => rhythmFor(a, s, l)).innerJoin()).innerJoin()).innerJoin()
+const rhythmgen = (seed, density = .5, length = 1) => {
+  if ([seed, density, length].every((x) => plainValue(x) !== undefined))
+    return rhythmFor(plainValue(density), plainValue(seed), plainValue(length))
+  return reify(seed).fmap((s) => reify(density).fmap((d) => reify(length).fmap((l) => rhythmFor(d, s, l)).innerJoin()).innerJoin()).innerJoin()
 }
 define('rhythmgen', rhythmgen)
 define('rgen', rhythmgen)
@@ -278,47 +278,115 @@ define('rgen', rhythmgen)
 register('tgate', (amt, seed, length, pat) => pat.struct(rhythmFor(amt, seed, length)).clip(.7))
 
 // patterngen (pgen for short): one of your own rhythms from PGEN_PATTERNS, as 16th notes, with a
-// density control: `# struct (pgen tresillo .5)`, `# struct (pgen 2 <.3 .7> 1)`.
+// density control: `# struct (pgen trance .5)`, `# struct (pgen 2 <.3 .7> 1)`.
 // name: a name from the list or its number (0 is the first); density: 0 is empty, 1 is every 16th;
 // seed: a different order for steps coming in and going out.
 // Each entry is one pattern or a list from sparse to dense. The list is spread evenly over the
 // density range, with empty at 0 and full at 1: one pattern sits at .5, three at .25 .5 .75.
 // Between two neighbours density crossfades: steps only in the denser one come in (strong beats
 // first), steps only in the sparser one go out (weak beats first).
-// Write patterns as x (hit) and . (rest), 16 per cycle; spaces and | are ignored. Patterns in one
-// list can differ in length (a 1-cycle one repeats to fill a 4-cycle one).
+// Write patterns like mondo: 1 is a hit, @ holds the hit before it one more 16th, 0 is a rest; 16
+// steps a cycle (trance is written 8 a line, half a cycle). Spaces, new lines and | are ignored.
+// A hit lasts through its @s, until the next hit that plays or a 0, so the hits left as density
+// drops keep the length you wrote. An @ at the start holds the pattern's last hit (it loops).
+// Patterns in one list can differ in length (a 2-cycle one repeats to fill a 4-cycle one).
 const PGEN_PATTERNS = {
+
   four: [
-    'x.......x....... x.......x....... x.......x....... x.......x.......',
-    'x...x...x...x... x...x...x...x... x...x...x...x... x...x...x...x.x.',
-    'x...x.x.x...x.x. x...x.x.x...x.x. x...x.x.x...x.x. x.x.x.x.x.xxx.x.',
+    `1 @ @ @ @ @ @ @ 1 @ @ @ @ @ @ @
+     1 @ @ @ @ @ @ @ 1 @ @ @ @ @ @ @
+     1 @ @ @ @ @ @ @ 1 @ @ @ @ @ @ @
+     1 @ @ @ @ @ @ @ 1 @ @ @ 1 @ 1 @`,
+    ` 1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ @ @  
+      1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ @ @
+      1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ @ @
+      1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ 1 @`,
+    `1 @ 1 @ 1 @ 1 @ 1 @ 1 @ 1 @ 1 @
+     1 @ 1 @ 1 @ 1 @ 1 @ 1 @ 1 @ 1 @
+     1 @ 1 @ 1 @ 1 @ 1 @ 1 @ 1 @ 1 @
+     1 @ 1 @ 1 @ 1 @ 1 @ 1 0 1 1 1 1`,
   ],
-  offbeat:  '..x...x...x...x. ..x...x...x...x. ..x...x...x...x. ..x...x...x.x.x.',
-  tresillo: [
-    'x..x..x......... x..x..x......... x..x..x......... x..x..x.....x...',
-    'x..x..x.x..x..x. x..x..x.x..x..x. x..x..x.x..x..x. x..x..x.x..x.xx.',
+  breaks: [
+    `1 @ @ @ @ @ @ @ @ @ 1 @ @ @ @ @
+     1 @ @ @ @ @ @ @ @ @ 1 @ @ @ @ @
+     1 @ @ @ @ @ @ @ @ @ 1 @ @ @ @ @
+     1 @ @ @ @ @ @ 1 @ @ 1 @ @ @ @ @`,
+    `1 @ @ @ @ @ @ 1 @ @ 1 @ @ @ @ @
+     1 @ @ @ @ @ @ 1 @ @ 1 @ @ @ 1 @
+     1 @ @ @ @ @ @ 1 @ @ 1 @ @ @ @ @
+     1 @ 1 @ @ @ @ 1 @ @ 1 @ @ @ 1 @`,
   ],
-  rolling:  '.xxx.xxx.xxx.xxx .xxx.xxx.xxx.xxx .xxx.xxx.xxx.xxx .xxx.xxx.xx.xxxx',
-  breaks:   'x.........x..... x.x.......x..x.. x.........x..... x.x.......x.x.xx',
-  gallop:   'x.xxx.xxx.xxx.xx x.xxx.xxx.xxx.xx x.xxx.xxx.xxx.xx x.xxx.xx.x.x.xxx',
-  trance:   'x.xx.xx.x.xx.x.x x.xx.xx.x.xx.x.x x.xx.xx.x.xx.x.x x.xx.xx.xxxx.xxx',
+  breaks2: [
+    `1 @ @ @ @ @ @ 1 @ @ @ @ @ @ @ @
+     1 @ @ @ @ @ @ 1 @ @ @ @ @ @ 1 @
+     1 @ @ @ @ @ @ 1 @ @ @ @ @ @ @ @
+     1 @ 1 @ @ @ @ 1 @ @ @ @ @ @ 1 1`,
+    `1 @ @ @ @ @ @ 1 @ 1 @ @ @ @ @ @
+     1 @ @ @ @ @ @ 1 @ 1 @ @ @ @ 1 @
+     1 @ @ @ @ @ @ 1 @ 1 @ @ @ @ @ @
+     1 @ @ @ @ @ @ 1 @ 1 @ @ 1 @ 1 @`,
+    `1 @ 1 @ @ @ @ 1 @ 1 @ @ @ @ @ @
+     @ @ 1 @ @ @ @ 1 @ 1 1 @ @ @ 1 @
+     1 @ 1 @ @ @ @ 1 @ 1 @ @ @ @ @ @
+     1 @ 1 @ @ @ @ 1 @ 1 1 @ 1 @ 1 1`,
+  ],
+  jersey: [
+    `1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ @ @
+     1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ @ @
+     1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ @ @
+     1 @ @ @ 1 @ @ @ 1 @ @ @ 1 @ 1 @`,
+
+    `1 @ @ @ 1 @ @ @ 1 @ @ 1 @ @ 1 @
+     1 @ @ @ 1 @ @ @ 1 @ @ 1 @ @ 1 @
+     1 @ @ @ 1 @ @ @ 1 @ @ 1 @ @ 1 @
+     1 @ @ @ 1 @ @ @ 1 @ 1 1 @ @ 1 @`,
+
+    `1 @ @ 1 @ @ 1 @ 1 @ @ 1 @ @ 1 @
+     1 @ @ 1 @ @ 1 @ 1 @ @ 1 @ @ 1 @
+     @ @ @ 1 @ @ 1 @ 1 @ @ 1 @ @ 1 @
+     1 @ @ 1 @ @ 1 @ 1 1 1 1 @ @ 1 @`,
+  ],
+  dubstep:
+    `1 @ @ @ @ @ @ @ @ @ @ @ @ @ @ @
+     @ @ @ @ @ @ 1 @ @ @ @ @ @ @ @ @
+     1 @ @ @ 1 @ @ @ @ @ @ @ @ @ @ @
+     @ @ @ @ @ @ 1 @ @ @ @ @ 1 @ 1 @`,
+
+
+     
 }
+// A pattern's steps: 'hit', 'hold' or 'rest'.
+const pgenParse = (src) => src.split(/[\s|]+/).filter(Boolean).map((t) => {
+  if (t === '1' || t === 'x') return 'hit'
+  if (t === '@') return 'hold'
+  if (t === '0' || t === '.' || t === '~') return 'rest'
+  throw new Error(`pgen: "${t}" isn't a step (1, @ or 0)`)
+})
+// How many 16ths each hit lasts as written: itself and the @s after it (round the loop).
+const pgenSpans = (steps) => steps.map((s, i) => {
+  if (s !== 'hit') return 0
+  let n = 1
+  while (n < steps.length && steps[(i + n) % steps.length] === 'hold') n++
+  return n
+})
 const pgenHash = (n) => {
   n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); n = Math.imul(n ^ (n >>> 16), 0x45d9f3b)
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296
 }
 const pgenCache = new Map()
-// One pattern whose steps hold a rule: given a density, does this step play?
+// For one entry and seed: its length in 16ths, and dur(step, density): how many 16ths the step
+// plays for at that density (0 when it doesn't play).
 const pgenRules = (name, seed) => {
   const key = `${name}|${seed}`
   if (pgenCache.has(key)) return pgenCache.get(key)
   let entry = PGEN_PATTERNS[name] ?? Object.values(PGEN_PATTERNS)[Number(name)]
   if (entry === undefined) throw new Error(`pgen: no pattern called ${name}`)
-  const parsed = [entry].flat().map((src) => [...src.replace(/[\s|]/g, '')].map((c) => c !== '.' && c !== '~'))
+  const parsed = [entry].flat().map(pgenParse)
   const length = Math.max(...parsed.map((p) => p.length))
-  // empty, your patterns, full; each tiled to the longest
-  const levels = [[], ...parsed, []].map((p, i, all) =>
-    Array.from({ length }, (_, k) => (i === 0 ? false : i === all.length - 1 ? true : p[k % p.length])))
+  const tile = (p) => Array.from({ length }, (_, k) => p[k % p.length])
+  // empty, your patterns, full; each tiled to the longest. Full's hits last until the next one.
+  const levels = [Array(length).fill(false), ...parsed.map((p) => tile(p.map((s) => s === 'hit'))), Array(length).fill(true)]
+  const spans = [Array(length).fill(0), ...parsed.map((p) => tile(pgenSpans(p))), Array(length).fill(length)]
   const strength = (i) => {
     const p = i % 16
     const metre = p === 0 ? 4 : p % 8 === 0 ? 3 : p % 4 === 0 ? 2 : p % 2 === 0 ? 1 : 0
@@ -337,23 +405,53 @@ const pgenRules = (name, seed) => {
     }
     return seg
   })
-  const rule = (step) => (d) => {
-    const pos = Math.min(Math.max(Number(d), 0), 1) * segs.length
-    const s = Math.min(Math.floor(pos), segs.length - 1)
-    const x = pos - s // 0 at level s, 1 at level s + 1
+  const plays = (s, x, step) => {
     const [kind, t] = segs[s][step]
     return kind === 'on' || (kind === 'add' && x > t) || (kind === 'drop' && x <= t)
   }
-  const pat = fastcat(...Array.from({ length }, (_, i) => pure(rule(i)))).slow(length / 16)
-  pgenCache.set(key, pat)
-  return pat
+  const dur = (step, d) => {
+    const pos = Math.min(Math.max(Number(d), 0), 1) * segs.length
+    const s = Math.min(Math.floor(pos), segs.length - 1)
+    const x = pos - s // 0 at level s, 1 at level s + 1
+    if (!plays(s, x, step)) return 0
+    // its length as written in the level it comes from: the denser one for a step coming in, the
+    // sparser one for a step going out, and the nearer one for a step in both
+    const kind = segs[s][step][0]
+    const level = kind === 'add' || (kind === 'on' && x >= 0.5) ? s + 1 : s
+    let gap = 1
+    while (gap < length && !plays(s, x, (step + gap) % length)) gap++
+    return Math.min(spans[level][step], gap)
+  }
+  const rules = { length, dur }
+  pgenCache.set(key, rules)
+  return rules
+}
+// Each step's density is read at its start. A query looks back a whole loop, for held hits that
+// started before it.
+const pgenPattern = ({ length, dur }, density) => {
+  const steps = fastcat(...Array.from({ length }, (_, i) => pure(i))).slow(length / 16)
+  const sampled = steps.fmap((i) => (d) => [i, d]).appLeft(reify(density))
+  const back = Fraction(length).div(16)
+  return new Pattern((state) => {
+    const span = state.span
+    const haps = []
+    for (const hap of sampled.query(state.setSpan(new TimeSpan(span.begin.sub(back), span.end)))) {
+      if (!hap.hasOnset()) continue
+      const n = dur(...hap.value)
+      if (!n) continue
+      const whole = new TimeSpan(hap.whole.begin, hap.whole.begin.add(Fraction(n).div(16)))
+      const part = whole.intersection(span)
+      if (part) haps.push(new Hap(whole, part, 1, hap.context))
+    }
+    return haps
+  })
 }
 const pgenValue = (x) => (isPattern(x) ? x.__pure : x)
 const pgen = (name, density = 0.5, seed = 0) => {
   const n = pgenValue(name), s = pgenValue(seed)
   if (n === undefined || s === undefined)
     return reify(name).fmap((n) => reify(seed).fmap((s) => pgen(n, density, s)).innerJoin()).innerJoin()
-  return pgenRules(n, s).appLeft(reify(density)).filterValues((on) => on).fmap(() => 1)
+  return pgenPattern(pgenRules(n, s), density)
 }
 define('patterngen', pgen)
 define('pgen', pgen)
